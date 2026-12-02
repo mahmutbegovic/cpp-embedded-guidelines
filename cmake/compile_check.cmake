@@ -21,7 +21,9 @@ endif()
 execute_process(
     # Full compilation, not -fsyntax-only: GCC reports some warnings
     # (-Wreturn-type among them) only after parsing.
-    COMMAND ${COMPILER} ${FLAGS} ${define_arg} -c -o /dev/null ${SOURCE}
+    # LC_ALL=C: ASCII quotes in diagnostics, whatever the runner's locale.
+    COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C
+            ${COMPILER} ${FLAGS} ${define_arg} -c -o /dev/null ${SOURCE}
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
     ERROR_VARIABLE err)

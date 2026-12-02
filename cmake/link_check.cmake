@@ -16,7 +16,9 @@ foreach(var BUILD_DIR TARGET EXPECT_UNDEFINED)
 endforeach()
 
 execute_process(
-    COMMAND ${CMAKE_COMMAND} --build ${BUILD_DIR} --target ${TARGET}
+    # LC_ALL=C: the linker's messages unlocalized, as parsed below.
+    COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C
+            ${CMAKE_COMMAND} --build ${BUILD_DIR} --target ${TARGET}
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
     ERROR_VARIABLE err)
