@@ -18,9 +18,15 @@ bool create_connection(std::uint16_t scan_interval, std::uint16_t scan_window,
 class scan_interval
 {
   public:
-    explicit constexpr scan_interval(milliseconds t)
-        : val_(static_cast<std::uint16_t>(t.get() / 0.625f))
+    // 0.625 ms units, 0x0004 to 0x4000 (2.5 ms to 10.24 s); rounds down.
+    static constexpr std::optional<scan_interval> from(milliseconds t)
     {
+        const std::uint32_t units = std::uint32_t{t.get()} * 8U / 5U;
+        if(units < 0x0004U || units > 0x4000U)
+        {
+            return std::nullopt;
+        }
+        return scan_interval(static_cast<std::uint16_t>(units));
     }
     [[nodiscard]] constexpr std::uint16_t get() const
     {
@@ -28,12 +34,20 @@ class scan_interval
     }
 
   private:
+    explicit constexpr scan_interval(std::uint16_t units) : val_(units)
+    {
+    }
+
     std::uint16_t val_;
 };
 ```
 
 With one type per role, swapped arguments don't compile, and the unit
-conversion lives in one place. Accessors return by value.
+conversion and its valid range live in one place. Without exceptions a
+constructor can't report a bad value, so a factory checks the range before
+narrowing and returns an empty optional for a value the protocol doesn't
+allow ([TYP-05](#typ-05-no-implicit-narrowing-check-the-range-before-a-static_cast-and-pin-size-assumptions-with-static_assert)).
+Accessors return by value.
 
 ### TYP-02 Use a tagged unit template, and define only cross-unit operations that are physically valid
 
@@ -113,22 +127,49 @@ when the values map to registers or a protocol, when the enum is stored in
 bulk or sent over a link, or when it is forward-declared (Core Guidelines
 Enum.7).
 
-Convert to and from integers only with `static_cast`. When raw values are
-range-checked, add a sentinel enumerator (`last`) to check against
+Convert to and from integers only with `static_cast`, after checking that the
+integer is a valid enumerator. For an enumeration whose values are
+contiguous from a known first value, a sentinel enumerator (`last`) gives the
+upper bound to check against
 ([ERR-04](errors.md#err-04-assert-preconditions-fail-stop-log-the-location-halt)).
+For sparse values (`p0 = 0x0001U, p1 = 0x0002U`), check membership
+explicitly, for example with a `switch` over the enumerators.
 
-### TYP-05 No implicit narrowing: make it a `static_cast` and pin size assumptions with `static_assert`
+### TYP-05 No implicit narrowing: check the range before a `static_cast`, and pin size assumptions with `static_assert`
 
 ```cpp
-const auto ticks = static_cast<std::uint16_t>(t.get() / 1.25f);
+std::optional<std::uint16_t> to_ticks(float ms) // 1.25 ms ticks
+{
+    const float ticks = std::round(ms / 1.25F);
+    if(!std::isfinite(ticks) || ticks < 0.0F || ticks > 65535.0F)
+    {
+        return std::nullopt;
+    }
+    return static_cast<std::uint16_t>(ticks);
+}
+
+if(!std::in_range<std::uint16_t>(length))
+{
+    return std::unexpected(error::too_long);
+}
+const auto size = static_cast<std::uint16_t>(length);
 
 static_assert(sizeof(int) == 4);
 static_assert(std::is_same_v<decltype(a + b), std::int32_t>);
 ```
 
+A `static_cast` makes a narrowing visible; it doesn't make it correct. An
+integer that doesn't fit is silently changed, and converting a floating-point
+value that is NaN, infinite or out of range after rounding is undefined
+behavior. Check the range first, unless it is already established (by the
+source type, or by a check earlier on the same path). For a floating-point
+value, state the rounding and check that the rounded value is finite and
+representable. Input from outside the program needs a check in every build,
+not a debug-only assertion.
+
 The usual arithmetic conversions differ between targets (`int` size,
-`long` vs `long long`, bit-fields). Make every narrowing visible and state the
-assumptions the code depends on.
+`long` vs `long long`, bit-fields). State the assumptions the code depends
+on.
 
 ### TYP-06 No type punning through `reinterpret_cast`; use `std::memcpy` or `std::bit_cast`
 
@@ -150,6 +191,14 @@ const auto bits = std::bit_cast<std::uint32_t>(value); // same-size types
 Accessing an object through a pointer of an unrelated type is undefined
 behavior, and the buffer may not be aligned for the target type. The compiler
 optimizes small `memcpy` calls into plain loads.
+
+`memcpy` and `bit_cast` copy an object representation; they don't decode a
+format. They are correct only if the type is trivially copyable, the source
+holds at least `sizeof(T)` bytes, and those bytes are a valid value of `T`
+(not every bit pattern is a valid `bool` or enumerator). The result has the
+target's padding, endianness and layout, so for data received over a link,
+check the length and decode each field explicitly, with shifts in the
+format's byte order.
 
 Use `reinterpret_cast` only to turn an integer address into a pointer to
 memory-mapped I/O ([HW-01](hardware.md#hw-01-model-each-register-as-a-type-address-access-policy-width)),

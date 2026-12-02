@@ -11,9 +11,11 @@ Set `CMAKE_CXX_STANDARD 23`, `CMAKE_CXX_STANDARD_REQUIRED ON` and
 
 Without `CMAKE_CXX_STANDARD_REQUIRED`, CMake treats the standard as a request
 and silently falls back to an older one when the compiler lacks support. With
-extensions off, the build uses `-std=c++23` instead of `-std=gnu++23`, so
-non-standard code fails to compile instead of working on one compiler only
-(see [CT-05](compile-time.md#ct-05-dont-rely-on-compiler-extensions-in-constant-expressions)).
+extensions off, the build uses `-std=c++23` instead of `-std=gnu++23`. That
+selects the standard language mode; it doesn't reject every extension. GCC,
+for example, still accepts variable-length arrays in `-std=c++23` mode
+without a diagnostic unless `-Wpedantic` (or `-Wvla`) is enabled (see also
+[CT-05](compile-time.md#ct-05-dont-rely-on-compiler-extensions-in-constant-expressions)).
 
 ```cmake
 set(CMAKE_CXX_STANDARD 23)
@@ -28,13 +30,20 @@ Compile with `-fno-exceptions -fno-rtti -fno-threadsafe-statics`.
 Exceptions bring unwind tables and the unwinder; RTTI brings `typeinfo` data
 for every polymorphic class; thread-safe statics bring guard variables and
 locking calls around every function-local static. Errors are reported in the
-return type instead ([errors.md](errors.md)). Without thread-safe statics, see
-[CON-06](concurrency.md#con-06-no-function-local-statics-in-code-reachable-from-interrupt-context).
+return type instead ([errors.md](errors.md)).
+
+Disabling thread-safe statics is a project-wide decision, not only about
+interrupts: no dynamically initialized function-local static may then be
+reached concurrently, from an interrupt handler or another thread. See
+[CON-06](concurrency.md#con-06-no-dynamically-initialized-function-local-statics-in-code-reachable-from-interrupt-context).
 
 ### BLD-03 Build with `-Wall -Wextra`
 
-These catch implicit conversions, unused results, missing initializers and
-similar defects at no runtime cost. Fix warnings rather than suppressing them;
+These catch unused results, missing initializers, sign comparisons and
+similar defects at no runtime cost. They don't report most implicit narrowing
+conversions: that needs `-Wconversion` (and `-Wsign-conversion` for sign
+changes), which neither enables
+([TYP-05](types.md#typ-05-no-implicit-narrowing-check-the-range-before-a-static_cast-and-pin-size-assumptions-with-static_assert)). Fix warnings rather than suppressing them;
 suppress a specific warning only for third-party headers.
 
 ### BLD-04 Put each function and object in its own section and garbage-collect unused sections at link time
@@ -45,11 +54,13 @@ Compile with `-ffunction-sections -fdata-sections`; link with
 The linker then drops every function and object that nothing references,
 including unused parts of vendor libraries.
 
-With LTO, pass `-ffunction-sections -fdata-sections` to the link step as
-well. GCC generates the code at link time and does not take these flags from
-the compile step, so without them the LTO output is a single `.text` section
-and nothing in it is garbage-collected. CMake passes `CMAKE_CXX_FLAGS` to the
-link step but not `target_compile_options`.
+With LTO, the code is generated at link time. Whether the section flags from
+the compile step still apply then depends on the compiler version and
+toolchain; passing `-ffunction-sections -fdata-sections` to the link step as
+well is harmless and removes the doubt. Check the map file
+([BLD-06](#bld-06-produce-a-map-file-and-a-size-report-on-every-build)) to see
+whether the LTO output is split into sections. CMake passes `CMAKE_CXX_FLAGS`
+to the link step but not `target_compile_options`.
 [MEM-03](memory.md#mem-03-make-heap-use-a-link-error) also relies on this.
 
 ### BLD-05 Enable LTO in release builds; measure the saving and test the LTO image as shipped
@@ -74,6 +85,10 @@ LTO changes what reaches the target, so:
   address `[[gnu::used]]`, and check the map file
   ([BLD-06](#bld-06-produce-a-map-file-and-a-size-report-on-every-build)) that
   they survived. A vector table defined in C++ is the usual case.
+  `[[gnu::used]]` stops the compiler from discarding the symbol, not the
+  linker: with `--gc-sections` (BLD-04), keep its section with `KEEP()` in the
+  linker script (`KEEP(*(.isr_vector))`), or with a retention attribute such
+  as `[[gnu::retain]]` where the toolchain supports it.
 - Mark functions placed in a specific section (code executed from RAM, boot
   regions) `[[gnu::noinline]]`; otherwise they can be inlined into callers in
   other sections.

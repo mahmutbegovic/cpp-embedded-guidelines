@@ -8,6 +8,10 @@ messages.
 Defaults: C++23, GCC 13+ or Clang 19+, CMake, no heap, no exceptions,
 no RTTI, ETL for fixed-capacity containers and delegates.
 
+These restrictions are for production firmware. Host-side tests and
+development tools may use the heap, exceptions and other facilities they
+need; the firmware code they exercise still follows the rules.
+
 ## Build
 
 - [BLD-01](guidelines/build.md#bld-01-pin-the-language-standard-and-fail-the-build-if-the-compiler-cant-provide-it) Pin the language standard and fail the build if the compiler can't provide it
@@ -29,6 +33,7 @@ no RTTI, ETL for fixed-capacity containers and delegates.
 - [MEM-06](guidelines/memory.md#mem-06-pass-buffers-as-stdspan-not-as-a-pointer-and-a-length) Pass buffers as `std::span`, not as a pointer and a length
 - [MEM-07](guidelines/memory.md#mem-07-no-stdfunction-use-a-function-pointer-a-template-parameter-or-etldelegate) No `std::function`; use a function pointer, a template parameter or `etl::delegate`
 - [MEM-08](guidelines/memory.md#mem-08-bind-non-owning-callables-etldelegate-only-to-objects-that-outlive-them) Bind non-owning callables (`etl::delegate`) only to objects that outlive them
+- [MEM-09](guidelines/memory.md#mem-09-dont-let-a-non-owning-view-pointer-or-reference-outlive-the-object-it-refers-to) Don't let a non-owning view, pointer or reference outlive the object it refers to
 
 ## Error handling
 
@@ -47,7 +52,7 @@ no RTTI, ETL for fixed-capacity containers and delegates.
 - [TYP-02](guidelines/types.md#typ-02-use-a-tagged-unit-template-and-define-only-cross-unit-operations-that-are-physically-valid) Use a tagged unit template, and define only cross-unit operations that are physically valid
 - [TYP-03](guidelines/types.md#typ-03-write-unit-constants-as-user-defined-literals-with-range-checks) Write unit constants as user-defined literals with range checks
 - [TYP-04](guidelines/types.md#typ-04-use-enum-class-specify-the-underlying-type-only-when-size-or-representation-matters) Use `enum class`; specify the underlying type only when size or representation matters
-- [TYP-05](guidelines/types.md#typ-05-no-implicit-narrowing-make-it-a-static_cast-and-pin-size-assumptions-with-static_assert) No implicit narrowing: make it a `static_cast` and pin size assumptions with `static_assert`
+- [TYP-05](guidelines/types.md#typ-05-no-implicit-narrowing-check-the-range-before-a-static_cast-and-pin-size-assumptions-with-static_assert) No implicit narrowing: check the range before a `static_cast`, and pin size assumptions with `static_assert`
 - [TYP-06](guidelines/types.md#typ-06-no-type-punning-through-reinterpret_cast-use-stdmemcpy-or-stdbit_cast) No type punning through `reinterpret_cast`; use `std::memcpy` or `std::bit_cast`
 - [TYP-07](guidelines/types.md#typ-07-use-fixed-width-integers-and-stdsize_t-for-sizes-and-indices) Use fixed-width integers, and `std::size_t` for sizes and indices
 - [TYP-08](guidelines/types.md#typ-08-initialize-every-member-either-at-its-declaration-or-in-the-constructors-member-initializer-list) Initialize every member, either at its declaration or in the constructor's member initializer list
@@ -100,7 +105,7 @@ no RTTI, ETL for fixed-capacity containers and delegates.
 - [CON-03](guidelines/concurrency.md#con-03-implement-critical-sections-as-raii-guards-that-save-and-restore-the-interrupt-state) Implement critical sections as RAII guards that save and restore the interrupt state
 - [CON-04](guidelines/concurrency.md#con-04-do-check-then-act-inside-a-single-critical-section) Do check-then-act inside a single critical section
 - [CON-05](guidelines/concurrency.md#con-05-do-no-work-inside-a-critical-section-beyond-the-shared-access) Do no work inside a critical section beyond the shared access
-- [CON-06](guidelines/concurrency.md#con-06-no-function-local-statics-in-code-reachable-from-interrupt-context) No function-local statics in code reachable from interrupt context
+- [CON-06](guidelines/concurrency.md#con-06-no-dynamically-initialized-function-local-statics-in-code-reachable-from-interrupt-context) No dynamically initialized function-local statics in code reachable from interrupt context
 - [CON-07](guidelines/concurrency.md#con-07-bound-stack-usage-check-it-with--fstack-usage-on-the-shipped-build-and-use-no-recursion-in-interrupt-context) Bound stack usage, check it with `-fstack-usage` on the shipped build, and use no recursion in interrupt context
 
 ## Patterns

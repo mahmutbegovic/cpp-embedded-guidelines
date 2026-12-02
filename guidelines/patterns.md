@@ -20,13 +20,16 @@ template <typename Task, std::size_t Size> class sequencer
   public:
     sequencer() = delete;
 
-    static void add(Task task)
+    // Returns false if the queue is full; the task is not added.
+    [[nodiscard]] static bool add(Task task)
     {
         const critical_section cs;
-        if(queue.size() < Size)
+        if(queue.size() == Size)
         {
-            queue.push(task);
+            return false;
         }
+        queue.push(task);
+        return true;
     }
 
     static void run()
@@ -51,7 +54,10 @@ template <typename Task, std::size_t Size> class sequencer
 };
 ```
 
-Interrupt handlers `add` work; the main loop calls `run`. The sequencer is
+Interrupt handlers `add` work; the main loop calls `run`. A full queue is
+reported to the caller, never dropped silently. A handler that can't do
+anything better than drop the task counts the drop where the main loop can
+report it. The sequencer is
 static because interrupt handlers take no arguments and must reach it
 ([static storage](concurrency.md#static-storage-for-interrupt-shared-state)). Tasks hold an
 `etl::delegate` and a priority
@@ -84,13 +90,20 @@ Keep actions out of the transition logic in all forms, so the table or
 class fake_accelerometer final : public accelerometer
 {
   public:
+    // The samples must be nonempty and outlive the fake.
     explicit fake_accelerometer(std::span<const data> samples)
         : samples_(samples)
     {
+        expects(!samples_.empty());
     }
     data get_data() override
     {
-        return samples_[std::min(index_++, samples_.size() - 1)];
+        const data sample = samples_[index_];
+        if(index_ + 1 < samples_.size())
+        {
+            ++index_; // then repeats the last sample
+        }
+        return sample;
     }
 
   private:

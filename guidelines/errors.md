@@ -12,8 +12,11 @@ program. Nothing throws.
 ### ERR-01 Do not throw
 
 Exceptions are disabled ([BLD-02](build.md#bld-02-disable-exceptions-rtti-and-thread-safe-statics)).
-Standard library functions that would throw call `abort()` instead, so treat
-any throwing path in the library as a fail-stop
+What a standard library function does where it would throw depends on the
+toolchain and how its library was built, not only on your compiler flags: some
+builds call `abort()` directly, others throw an exception that nothing
+catches, which calls `std::terminate()`. Treat any throwing path in the
+library as a fail-stop
 ([ERR-08](#err-08-treat-at-as-a-fail-stop-bounds-check-not-a-recoverable-error)).
 
 The Core Guidelines prefer exceptions (NR.3) and give rules for code that
@@ -44,6 +47,10 @@ if(auto reading = adc.get_reading(); reading)
 else if(reading.error() == adc::error::timeout)
 {
     retry();
+}
+else // adc::error::overrun
+{
+    return std::unexpected(reading.error()); // the caller decides
 }
 ```
 
@@ -77,12 +84,18 @@ expects(bool condition,
     }
 }
 
+// option is contiguous from 0, with option::last as its sentinel (TYP-04).
+// raw comes from code that already validated it: a bad value here is a bug.
 option to_option(std::uint8_t raw)
 {
     expects(raw < static_cast<std::uint8_t>(option::last));
     return static_cast<option>(raw);
 }
 ```
+
+Only a bug in the program can violate a precondition. Input from outside the
+program (a register, a message) is validated and rejected with an error
+instead ([TYP-05](types.md#typ-05-no-implicit-narrowing-check-the-range-before-a-static_cast-and-pin-size-assumptions-with-static_assert)).
 
 `std::source_location` stores the file and function names in flash. Where that
 is too expensive, log the program counter or the return address instead. In a
@@ -101,8 +114,13 @@ std::set_terminate(
     });
 ```
 
-Library paths that would throw end in `std::terminate` or `abort()`. A
-handler makes those failures visible instead of silent.
+Library paths that would throw end in `std::terminate()` or in a direct call
+to `abort()`, depending on the toolchain (ERR-01). A terminate handler
+intercepts only the first: `abort()` doesn't call it. Route `abort()` to the
+same handling through whatever the toolchain provides (a replacement or a
+linker-level redirect; how is toolchain-specific), and check the map file for
+which one your library calls. Where the system has a defined safe state, the
+handler enters it before logging, so a failing log can't prevent it.
 
 ### ERR-06 Mark results that must be checked `[[nodiscard]]`, and check them
 
@@ -144,6 +162,8 @@ Translate the status into the wrapper's own error type at the boundary
 
 ### ERR-08 Treat `.at()` as a fail-stop bounds check, not a recoverable error
 
-With exceptions disabled, an out-of-range `.at()` calls `abort()`. Use it
+With exceptions disabled, an out-of-range `.at()` ends the program, through
+`abort()` or `std::terminate()` depending on the toolchain and its library
+(ERR-01, ERR-05). Use it
 where an out-of-range index is a bug. Where it is an expected input, check the
 index explicitly and return an error.
