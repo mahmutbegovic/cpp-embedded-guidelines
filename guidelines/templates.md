@@ -73,21 +73,28 @@ Only the taken branch is instantiated, with no overload sets or runtime checks.
 
 ### TPL-04 Use static polymorphism when the type is fixed at build time
 
+From `examples/include/ceg/modem.hpp`:
+
+<!-- snippet: examples/include/ceg/modem.hpp#modem -->
 ```cpp
 template <typename T>
-concept Uart = requires(T u, std::span<const char> data) {
-    { u.write(data) } -> std::same_as<void>;
+concept Uart = requires(T &u, std::span<const std::byte> data) {
+    { u.write(data) } -> std::same_as<std::expected<void, uart_error>>;
 };
 
+// Works with any type satisfying Uart, including the virtual interface.
 template <Uart UartImpl> class modem
 {
   public:
-    explicit modem(UartImpl &u) : uart_(&u)
+    explicit modem(UartImpl &uart) noexcept : uart_(&uart)
     {
     }
-    void init()
+
+    [[nodiscard]] std::expected<void, uart_error> init() noexcept
     {
-        uart_->write("AT\r\n");
+        // string_view excludes the terminating null: 4 bytes are sent.
+        constexpr std::string_view c_at = "AT\r\n";
+        return uart_->write(std::as_bytes(std::span(c_at)));
     }
 
   private:
@@ -96,7 +103,11 @@ template <Uart UartImpl> class modem
 ```
 
 The call is resolved at compile time and can be inlined, and there is no
-vtable. When the implementation must be chosen at run time, or a test fake
+vtable. The concept states the whole interface, including the error type, so
+a driver that returns nothing doesn't satisfy it, and the status reaches the
+caller ([ERR-07](errors.md#err-07-never-discard-status-codes-from-underlying-c-apis)).
+`std::span(std::string_view)` excludes the terminating null, so `init()` sends
+four bytes; `tests/host/interop_test.cpp` checks them. When the implementation must be chosen at run time, or a test fake
 must be injected without recompiling the user, use a virtual interface
 ([CLS-01](classes.md#cls-01-use-virtual-interfaces-for-runtime-substitution-and-test-fakes-keep-them-small-with-a-protected-non-virtual-destructor)).
 

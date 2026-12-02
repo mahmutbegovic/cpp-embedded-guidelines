@@ -19,40 +19,83 @@ static constexpr std::uint32_t c_baudrate_default = 115200;
 
 A `constexpr` constant has a type and a scope, and appears in the debugger.
 
-### CT-02 Validate constant inputs at compile time with a `constexpr` constructor and `static_assert`
+### CT-02 Validate constant inputs at compile time with a `constexpr` parser and a `consteval` or `static_assert` check
 
+From `examples/include/ceg/mac_address.hpp`:
+
+<!-- snippet: examples/include/ceg/mac_address.hpp#mac_address -->
 ```cpp
 struct mac_address
 {
-    std::array<std::uint8_t, 6> bytes{};
-    bool is_valid = false;
+    static constexpr std::size_t c_octets = 6;
+    std::array<std::uint8_t, c_octets> bytes{};
 
-    explicit constexpr mac_address(std::string_view str)
-    {
-        if(str.size() != 17)
-        {
-            return;
-        }
-        for(std::size_t i = 0; i < bytes.size(); ++i)
-        {
-            const auto byte_str = str.substr(i * 3, 2);
-            const auto result = std::from_chars(
-                byte_str.data(), byte_str.data() + byte_str.size(), bytes[i],
-                16);
-            if(result.ec != std::errc())
-            {
-                return;
-            }
-        }
-        is_valid = true;
-    }
+    friend constexpr bool operator==(const mac_address &,
+                                     const mac_address &) = default;
 };
 
-constexpr mac_address c_addr("00:11:22:33:44:55");
-static_assert(c_addr.is_valid);
+// Parses "XX:XX:XX:XX:XX:XX" with hexadecimal digits in either case.
+[[nodiscard]] constexpr std::optional<mac_address>
+parse_mac(std::string_view str) noexcept
+{
+    constexpr std::size_t c_length = 17;
+    if(str.size() != c_length)
+    {
+        return std::nullopt;
+    }
+
+    mac_address mac;
+    for(std::size_t i = 0; i < mac.bytes.size(); ++i)
+    {
+        const std::size_t pos = i * 3;
+        if(i > 0 && str[pos - 1] != ':')
+        {
+            return std::nullopt;
+        }
+        const char *first = str.data() + pos;
+        const char *last = first + 2;
+        const auto [ptr, ec] = std::from_chars(first, last, mac.bytes[i], 16);
+        if(ec != std::errc{} || ptr != last)
+        {
+            return std::nullopt; // also rejects partial octets such as "0G"
+        }
+    }
+    return mac;
+}
+
+// Not constexpr: reaching it during constant evaluation is a compile error.
+[[noreturn]] void invalid_mac_address();
+
+// For addresses known at compile time: an invalid one fails the build.
+consteval mac_address mac(std::string_view str)
+{
+    const auto parsed = parse_mac(str);
+    if(!parsed)
+    {
+        invalid_mac_address();
+    }
+    return *parsed;
+}
 ```
 
-A malformed address is a build error, and only the six bytes reach the image.
+```cpp
+constexpr auto c_addr = ceg::mac("00:1a:2B:3c:4D:5e"); // OK
+constexpr auto c_bad = ceg::mac("00:1a:2B:3c:4D:5G");  // compile error
+```
+
+Write the parser once, as a `constexpr` function that returns an empty
+optional or an error for bad input, so the same code checks input at run time.
+For constants, a `consteval` wrapper that calls a non-`constexpr` function on
+failure turns invalid input into a build error. `static_assert(parse(...))`
+does the same where a wrapper isn't wanted.
+
+Check everything the format defines: here the length, every separator, two
+hex digits per octet, and that `std::from_chars` succeeded and consumed both
+digits (`"0G"` parses as 0 and stops at `G`). `tests/host/conversion_test.cpp`
+covers malformed input at run time, and `tests/compile_fail/mac.cpp` checks
+that an invalid constant fails to compile. `constexpr` `std::from_chars` for
+integers needs `__cpp_lib_constexpr_charconv`
+([BLD-01](build.md#bld-01-pin-the-language-standard-and-fail-the-build-if-the-compiler-or-library-cant-provide-it)).
 
 ### CT-03 Generate lookup tables at compile time
 

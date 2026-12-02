@@ -1,0 +1,214 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_COMPILE_WARNING_AS_ERROR": "ON"
+      }
+    },
+    {
+      "name": "host-gcc",
+      "displayName": "Host tests, GCC",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc-13",
+        "CMAKE_CXX_COMPILER": "g++-13"
+      }
+    },
+    {
+      "name": "host-clang",
+      "displayName": "Host tests, Clang 19 with libstdc++ 13",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang-19",
+        "CMAKE_CXX_COMPILER": "clang++-19",
+        "CEG_REQUIRE_CLANG_TIDY": "ON",
+        "CMAKE_C_FLAGS": "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13",
+        "CMAKE_CXX_FLAGS": "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13"
+      }
+    },
+    {
+      "name": "host-sanitize",
+      "displayName": "Host tests, GCC with ASan and UBSan",
+      "inherits": "host-gcc",
+      "cacheVariables": {
+        "CEG_SANITIZE": "ON"
+      }
+    },
+    {
+      "name": "arm-debug",
+      "displayName": "Firmware fixtures, arm-none-eabi, Debug",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "arm-release",
+      "displayName": "Firmware fixtures, arm-none-eabi, MinSizeRel with LTO",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "host-gcc",
+      "configurePreset": "host-gcc"
+    },
+    {
+      "name": "host-clang",
+      "configurePreset": "host-clang"
+    },
+    {
+      "name": "host-sanitize",
+      "configurePreset": "host-sanitize"
+    },
+    {
+      "name": "arm-debug",
+      "configurePreset": "arm-debug"
+    },
+    {
+      "name": "arm-release",
+      "configurePreset": "arm-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "host-gcc",
+      "inherits": "base",
+      "configurePreset": "host-gcc"
+    },
+    {
+      "name": "host-clang",
+      "inherits": "base",
+      "configurePreset": "host-clang"
+    },
+    {
+      "name": "host-sanitize",
+      "inherits": "base",
+      "configurePreset": "host-sanitize"
+    },
+    {
+      "name": "arm-debug",
+      "inherits": "base",
+      "configurePreset": "arm-debug"
+    },
+    {
+      "name": "arm-release",
+      "inherits": "base",
+      "configurePreset": "arm-release"
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "host-gcc",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "host-gcc"
+        },
+        {
+          "type": "build",
+          "name": "host-gcc"
+        },
+        {
+          "type": "test",
+          "name": "host-gcc"
+        }
+      ]
+    },
+    {
+      "name": "host-clang",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "host-clang"
+        },
+        {
+          "type": "build",
+          "name": "host-clang"
+        },
+        {
+          "type": "test",
+          "name": "host-clang"
+        }
+      ]
+    },
+    {
+      "name": "host-sanitize",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "host-sanitize"
+        },
+        {
+          "type": "build",
+          "name": "host-sanitize"
+        },
+        {
+          "type": "test",
+          "name": "host-sanitize"
+        }
+      ]
+    },
+    {
+      "name": "arm-debug",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "arm-debug"
+        },
+        {
+          "type": "build",
+          "name": "arm-debug"
+        },
+        {
+          "type": "test",
+          "name": "arm-debug"
+        }
+      ]
+    },
+    {
+      "name": "arm-release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "arm-release"
+        },
+        {
+          "type": "build",
+          "name": "arm-release"
+        },
+        {
+          "type": "test",
+          "name": "arm-release"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Tool versions are pinned by package name on ubuntu-24.04: GCC 13, Clang 19
+# (with libstdc++ 13), clang-tidy 19, clang-format 19, arm-none-eabi GCC 13.2
+# with newlib-nano. Third-party sources are pinned by commit in CMakeLists.txt
+# and tests/CMakeLists.txt; actions by commit below. Each job logs the
+# versions it used.
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-19
+      - name: Tool versions
+        run: |
+          python3 --version
+          clang-format-19 --version
+      - name: Index, IDs, links, snippets, formatting of code blocks
+        run: python3 tools/check_docs.py
+
+  host:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [host-gcc, host-clang, host-sanitize]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-13 clang-19 clang-tidy-19 ninja-build cmake
+      - name: Tool versions
+        run: |
+          cmake --version | head -1
+          ninja --version
+          g++-13 --version | head -1
+          clang++-19 --version | head -1
+          clang-tidy-19 --version | head -2
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+      - name: Test log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.preset }}-test-log
+          path: build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
+
+  firmware:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [arm-debug, arm-release]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib \
+            ninja-build cmake
+      - name: Tool versions
+        run: |
+          cmake --version | head -1
+          arm-none-eabi-g++ --version | head -1
+          arm-none-eabi-ld --version | head -1
+      - name: Configure, build and run the link and image checks
+        run: cmake --workflow --preset ${{ matrix.preset }}
+      - name: Size report
+        run: arm-none-eabi-size build/${{ matrix.preset }}/examples/firmware/ceg_firmware.elf
+      - name: Map, image and stack usage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.preset }}-firmware
+          path: |
+            build/${{ matrix.preset }}/examples/firmware/ceg_firmware.elf
+            build/${{ matrix.preset }}/examples/firmware/ceg_firmware.elf.map
+            build/${{ matrix.preset }}/examples/firmware/**/*.su
+            build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
+          if-no-files-found: error
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-13 clang-19 clang-tidy-19 clang-format-19 ninja-build cmake
+      - name: Tool versions
+        run: |
+          clang-format-19 --version
+          clang-tidy-19 --version | head -2
+      - name: Configure (compilation database)
+        run: cmake --preset host-clang
+      - name: clang-format and clang-tidy
+        run: tools/lint.sh

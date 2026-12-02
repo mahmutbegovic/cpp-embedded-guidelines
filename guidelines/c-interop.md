@@ -32,22 +32,28 @@ How to substitute the C library in tests:
   needs several backends, or the wrapper must be header-only:
 
   ```cpp
-struct vendor_uart // forwards to the C API
-{
-    vendor_uart() = delete;
-    static int transmit(handle *h, const std::uint8_t *data, std::uint16_t size)
-    {
-        return VENDOR_UART_Transmit(h, data, size);
-    }
-};
+  struct vendor_uart_api // forwards to the C API
+  {
+      vendor_uart_api() = delete;
+      static vendor_status transmit(vendor_uart_handle *h, std::uint8_t *data,
+                                    std::uint16_t size, std::uint32_t timeout)
+      {
+          return VENDOR_UART_Transmit(h, data, size, timeout);
+      }
+  };
 
-template <typename CApi> class uart_impl : public hal::uart
-{
-    // calls CApi::transmit(...)
-};
+  template <typename CApi> class uart_impl : public uart
+  {
+      // calls CApi::transmit(...) and translates its status
+  };
 
-uart_impl<vendor_uart> uart;
-```
+  uart_impl<vendor_uart_api> port;
+  ```
+
+The repository's examples use link-time substitution:
+`tests/support/fake_vendor_uart.cpp` implements the vendor function for the
+host tests, and the same `examples/src/vendor_uart.cpp` is built for the host
+and the firmware.
 
 ### CI-02 Make a wrapper non-movable when the C library tracks objects by address (see CLS-04)
 
@@ -76,11 +82,16 @@ class file
 [[nodiscard]] std::expected<std::size_t, error>
 read(std::span<std::byte> buffer)
 {
-    const auto n = lfs_file_read(&fs_, &file_, buffer.data(),
-                                 static_cast<lfs_size_t>(buffer.size()));
+    // lfs_file_read takes an lfs_size_t and returns the count as an
+    // lfs_ssize_t, so read at most what the return type can report. A short
+    // read is part of read()'s contract.
+    constexpr std::size_t c_max_read = std::numeric_limits<lfs_ssize_t>::max();
+    const std::size_t size = std::min(buffer.size(), c_max_read);
+    const lfs_ssize_t n = lfs_file_read(&fs_, &file_, buffer.data(),
+                                        static_cast<lfs_size_t>(size));
     if(n < 0)
     {
-        return std::unexpected(error::read_failed);
+        return std::unexpected(translate(n));
     }
     return static_cast<std::size_t>(n);
 }
@@ -88,21 +99,56 @@ read(std::span<std::byte> buffer)
 
 The pointer and the length can't get out of sync at the call site
 ([MEM-06](memory.md#mem-06-pass-buffers-as-stdspan-not-as-a-pointer-and-a-length)).
+The span's length is a `std::size_t`; the C API's length type is often
+narrower. Check the length before converting it
+([TYP-05](types.md#typ-05-range-check-a-narrowing-conversion-before-it-a-static_cast-shows-the-narrowing-but-doesnt-check-it)),
+then either do what the API's contract allows (a short read, chunked writes)
+or return an error. If the C function rejects an empty buffer or a null
+pointer, handle the empty span before the call. A span doesn't validate how
+it was constructed: a wrong pointer or count passed to its constructor is
+still wrong.
 
 ### CI-04 Use `const_cast` only at the C call, with a comment
 
+From `examples/src/vendor_uart.cpp`:
+
+<!-- snippet: examples/src/vendor_uart.cpp#vendor_uart_write -->
 ```cpp
-void write(std::span<const char> data) override
+std::expected<void, uart_error>
+vendor_uart::write(std::span<const std::byte> data) noexcept
 {
-    // The vendor API takes a non-const pointer but doesn't modify the buffer.
-    auto *ptr =
-        reinterpret_cast<std::uint8_t *>(const_cast<char *>(data.data()));
-    VENDOR_UART_Transmit(&handle_, ptr,
-                         static_cast<std::uint16_t>(data.size()));
+    // The C API takes a 16-bit nonzero length: send in chunks, and send
+    // nothing for an empty span.
+    constexpr std::size_t c_max_chunk =
+        std::numeric_limits<std::uint16_t>::max();
+    while(!data.empty())
+    {
+        const auto chunk = data.first(std::min(data.size(), c_max_chunk));
+        // VENDOR_UART_Transmit is documented not to modify the buffer; its
+        // parameter just isn't const.
+        auto *bytes = const_cast<std::uint8_t *>(
+            reinterpret_cast<const std::uint8_t *>(chunk.data()));
+        const auto status = VENDOR_UART_Transmit(
+            handle_, bytes, static_cast<std::uint16_t>(chunk.size()),
+            c_timeout_ms);
+        if(auto result = translate(status); !result)
+        {
+            return result;
+        }
+        data = data.subspan(chunk.size());
+    }
+    return {};
 }
 ```
 
-The wrapper's own interface stays const-correct.
+The wrapper's own interface stays const-correct. Cast away `const` only for a
+function whose documentation says it doesn't modify the buffer; if it
+might, copy the data into a buffer the wrapper owns. The wrapper also
+translates every status code
+([ERR-07](errors.md#err-07-never-discard-status-codes-from-underlying-c-apis)),
+skips the call for an empty span, and splits writes longer than the API's
+16-bit length. `tests/host/interop_test.cpp` checks each of these against a
+fake vendor driver, including the exact bytes sent.
 
 ### CI-05 Declare C-callable symbols `extern "C"`
 
@@ -114,8 +160,8 @@ a default implementation instead.
 ```cpp
 extern "C" void TIMER0_IRQHandler()
 {
-    timer0::status::clear<timer0::update_flag>();
-    events.post(event::tick);
+    timer_status::clear<timer_update_flag>();
+    g_ticks.post(++g_tick_count);
 }
 
 extern "C" int _write(int fd, char *ptr, int len);

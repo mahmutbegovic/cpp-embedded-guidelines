@@ -70,10 +70,21 @@ dependency first.
 
 ### CLS-04 Follow the rule of zero; a class that owns a resource declares or deletes all five special member functions
 
-Most classes own no resource and declare none of the copy and move
-operations or the destructor. A class that owns a resource (a file handle, a
-peripheral, a critical section) defines what copying and moving mean, or
-forbids them:
+Most classes own no resource directly and declare none of the copy and move
+operations or the destructor. That includes a class that holds a resource
+through a member that manages it: the member's special functions decide, and
+the class follows the rule of zero.
+
+```cpp
+class logger
+{
+    file out_; // file manages the handle; logger declares nothing
+};
+```
+
+A class that manages a raw resource itself (a C handle, a peripheral, a
+masked interrupt state) defines what copying and moving mean, or forbids
+them, and declares all five:
 
 ```cpp
 class file
@@ -89,4 +100,9 @@ class file
 };
 ```
 
-Otherwise the compiler-generated copy releases the same resource twice.
+Otherwise the compiler-generated copy releases the same resource twice. A
+class with a deleted copy or move can't be a member of a class that is
+copied or moved; `logger` above is then neither copyable nor movable either,
+which is what its ownership requires.
+`cppcoreguidelines-special-member-functions` checks that the five are
+declared together ([STY-03](style.md#sty-03-pass-the-provided-clang-tidy)).

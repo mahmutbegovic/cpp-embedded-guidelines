@@ -38,45 +38,124 @@ review and in the map file.
 
 ### MEM-03 Make heap use a link error
 
-Replace the global `operator new` overloads with definitions that call a
-function that is never defined:
+Link a guard into the firmware image that replaces every allocation entry
+point with a function that calls one that is never defined. With
+[BLD-04](build.md#bld-04-put-each-function-and-object-in-its-own-section-and-garbage-collect-unused-sections-at-link-time),
+the linker discards entry points nothing uses and the image links; a
+reference that survives fails the link with
+`undefined reference to 'ceg_heap_allocation_is_forbidden'`, naming the
+function that allocates.
 
+From [`config/no_heap.cpp`](../config/no_heap.cpp), the C++ side replaces the
+replaceable allocation functions, which is standard C++:
+
+<!-- snippet: config/no_heap.cpp#no_heap_cpp -->
 ```cpp
-#include <cstddef>
-#include <new>
-
-// Never defined. Any operator new that survives --gc-sections references it,
-// so heap use becomes a link error that names the calling function.
-[[noreturn]] void heap_allocation_is_forbidden();
-
-void *operator new(std::size_t)
+// Replaceable global allocation functions ([new.delete]): replacing them is
+// standard C++. Deallocation functions are left alone; virtual destructors
+// reference operator delete even in programs that never allocate.
+// NOLINTBEGIN(misc-new-delete-overloads): operator delete is deliberately kept
+void *operator new(std::size_t /*size*/)
 {
-    heap_allocation_is_forbidden();
+    ceg_heap_allocation_is_forbidden();
 }
-void *operator new[](std::size_t)
+void *operator new[](std::size_t /*size*/)
 {
-    heap_allocation_is_forbidden();
+    ceg_heap_allocation_is_forbidden();
 }
-void *operator new(std::size_t, std::align_val_t)
+void *operator new(std::size_t /*size*/, std::align_val_t /*alignment*/)
 {
-    heap_allocation_is_forbidden();
+    ceg_heap_allocation_is_forbidden();
 }
-void *operator new[](std::size_t, std::align_val_t)
+void *operator new[](std::size_t /*size*/, std::align_val_t /*alignment*/)
 {
-    heap_allocation_is_forbidden();
+    ceg_heap_allocation_is_forbidden();
 }
+void *operator new(std::size_t /*size*/,
+                   const std::nothrow_t & /*tag*/) noexcept
+{
+    ceg_heap_allocation_is_forbidden();
+}
+void *operator new[](std::size_t /*size*/,
+                     const std::nothrow_t & /*tag*/) noexcept
+{
+    ceg_heap_allocation_is_forbidden();
+}
+void *operator new(std::size_t /*size*/, std::align_val_t /*alignment*/,
+                   const std::nothrow_t & /*tag*/) noexcept
+{
+    ceg_heap_allocation_is_forbidden();
+}
+void *operator new[](std::size_t /*size*/, std::align_val_t /*alignment*/,
+                     const std::nothrow_t & /*tag*/) noexcept
+{
+    ceg_heap_allocation_is_forbidden();
+}
+// NOLINTEND(misc-new-delete-overloads)
 ```
 
-With [BLD-04](build.md#bld-04-put-each-function-and-object-in-its-own-section-and-garbage-collect-unused-sections-at-link-time),
-unused replacements are discarded and the image links. A single
-`std::vector::push_back` makes the link fail with
-`undefined reference to heap_allocation_is_forbidden()`.
+The C side can't be replaced portably. On GNU toolchains, `ld --wrap=malloc`
+redirects every undefined reference to `malloc` to `__wrap_malloc`, which the
+guard defines the same way, for each C allocator and newlib's reentrant
+variants. In CMake:
+
+```cmake
+embedded_cpp_firmware_options(firmware) # --gc-sections, map, LTO
+embedded_cpp_no_heap(firmware)          # the guard and the --wrap options
+```
+
+`embedded_cpp_no_heap()` adds the guard's object file to the executable's own
+sources, so it is always linked and doesn't depend on archive order, and
+compiles it without LTO, because the LTO plugin doesn't see that `--wrap`
+makes the `__wrap_` functions used.
+
+Placement `new` is not affected: it constructs in existing storage. Neither
+is a bounded arena the program manages itself (a pool of fixed-size blocks in
+static storage): it doesn't call these functions, so the guard doesn't see
+it, and its capacity is the program's to check.
+
+**Verified** with GCC 13.2 (`arm-none-eabi`, newlib-nano), in Debug and in
+MinSizeRel with LTO, by `examples/firmware/CMakeLists.txt`: every one of
+these fails to link on the guard, and only on the guard:
+
+- scalar, array, aligned and `nothrow` `new`;
+- `malloc`, `calloc`, `realloc` and `aligned_alloc` called from C;
+- `new` in a separately compiled static library;
+- `printf` (newlib's stdio allocates its buffers);
+- `abort()` from newlib (its signal code allocates; see
+  [ERR-05](errors.md#err-05-route-stdterminate-and-abort-to-one-fail-stop-handler-that-enters-the-safe-state));
+- a static object with a non-trivial destructor, with newlib's default
+  registration;
+- `std::pmr` ([MEM-04](#mem-04-if-a-standard-container-is-unavoidable-check-that-stdpmr-links-without-the-heap-otherwise-use-a-fixed-capacity-container)).
+
+A compliant program, placement `new`, and a static destructor with
+`config/no_static_destructors.cpp` link, and the compliant image contains no
+allocator symbol.
+
+**Not covered**:
+
+- `--wrap` rewrites only undefined references between object files. A call
+  inside the object file that defines `malloc` (or a library built so that it
+  calls an internal name) bypasses it.
+- Allocators with other names (an RTOS heap, a vendor pool) are not wrapped;
+  add their names to `EMBEDDED_CPP_WRAPPED_ALLOCATORS` or check the map file.
+- The compiler may remove an allocation it can prove unnecessary; the guard
+  checks what is linked, not what the source says.
+- Other toolchains and C libraries need their own list and technique. The
+  test shows what one toolchain does; it doesn't prove no allocator exists.
+
+newlib's default startup code calls `exit()` paths that allocate, so the
+firmware fixture uses its own reset handler, which never calls `exit()`.
+Static objects with non-trivial destructors register them at startup through
+`__aeabi_atexit`, which allocates in newlib; firmware that never returns from
+`main()` can link [`config/no_static_destructors.cpp`](../config/no_static_destructors.cpp),
+which makes the registration a no-op.
 
 Declaring the overloads `= delete` instead gives a compile error at the call
 site with GCC, but it is not valid C++: a deleted definition must be the first
 declaration, and `<new>` already declares these functions. Clang rejects it.
 
-### MEM-04 If a standard container is unavoidable, back it with `std::pmr` over a static buffer
+### MEM-04 If a standard container is unavoidable, check that `std::pmr` links without the heap; otherwise use a fixed-capacity container
 
 ```cpp
 std::array<std::byte, 256> buffer{};
@@ -86,9 +165,20 @@ std::pmr::vector<std::uint8_t> bytes{&resource};
 ```
 
 Pass `std::pmr::null_memory_resource()` as the upstream resource. The default
-upstream is the heap, so an exhausted buffer would silently fall back to
-`new`. With the null upstream, exhaustion fails instead (with
-`-fno-exceptions`, it calls `abort()`).
+upstream is the heap, so an exhausted buffer would fall back to `new`. With
+the null upstream, exhaustion fails instead (with exceptions disabled, it
+ends the program; see [ERR-01](errors.md#err-01-do-not-throw)).
+
+That keeps the container off the heap, but the library may still link the
+heap. With GCC 13.2's `libstdc++_nano` for `arm-none-eabi`, it does: the
+object file that defines `std::pmr::memory_resource` also constructs
+`new_delete_resource()` at startup, which references aligned `operator new`.
+Any use of `std::pmr`, including a resource you write yourself, links it, and
+the heap guard rejects the program (`heap_pmr_null_upstream` in
+`examples/firmware/CMakeLists.txt`). With that library, use fixed-capacity
+containers ([MEM-02](#mem-02-use-fixed-capacity-containers-with-capacity-as-a-template-parameter-or-constexpr)).
+With another library, link a test program under the guard before relying on
+`std::pmr`.
 
 A monotonic resource never frees memory before it is destroyed. Size the
 buffer for the container's peak, including growth, or call `reserve()` once.
@@ -97,12 +187,17 @@ buffer for the container's peak, including growth, or call `reserve()` once.
 
 Without `ETL_CHECK_PUSH_POP`, `push_back` on a full `etl::vector` writes past
 the end of its storage. Define it in `etl_profile.h`
-([`config/etl_profile.h`](../config/etl_profile.h)). An overflowing push is then
-dropped; with `ETL_DEBUG` defined (for example in debug builds) it also
-asserts.
+([`config/etl_profile.h`](../config/etl_profile.h)), with `ETL_LOG_ERRORS`, and
+register a handler. Checked with ETL 20.49.0 (`tests/host/etl_profile_test.cpp`,
+with and without `NDEBUG`): a push on a full vector, or a pop on an empty one,
+calls the handler and is not performed. Without `ETL_LOG_ERRORS`, ETL calls
+`assert()` in debug builds and skips the operation silently in release
+builds. Recheck when you change the ETL version or its configuration.
 
-The check stops memory corruption; it doesn't decide what the program should
-do. Check capacity where a full container is possible and report it:
+Make the handler treat the error as a bug (ERR-04): the firmware fixture's
+handler calls `fatal_error`. The check stops memory corruption; it doesn't
+decide what the program should do. Check capacity where a full container is
+possible and report it:
 
 ```cpp
 std::expected<void, error> register_sub(subscriber &sub)
@@ -133,6 +228,12 @@ void write(std::span<const char> data);
 A span keeps the pointer and the length together, works with `std::array`,
 `etl::vector` and C arrays, and lets a fixed size be part of the type
 (`std::span<const std::uint8_t, 6>`).
+
+A span is only as correct as its construction: built from a pointer and a
+count, it trusts them. It doesn't own the data or extend its lifetime
+([LIF-01](lifetime.md#lif-01-dont-let-a-span-string_view-or-other-view-outlive-the-data-it-refers-to)),
+and in C++23 its `operator[]` is unchecked. Build spans from containers and
+arrays where you can, and check indices that come from input.
 
 ### MEM-07 No `std::function`; use a function pointer, a template parameter or `etl::delegate`
 
