@@ -63,8 +63,9 @@ Claude Code reads `CLAUDE.md`; import the index there with
 ## Relation to the C++ Core Guidelines
 
 These rules apply the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)
-to resource-constrained targets and don't contradict them, except for these
-deliberate deviations:
+to resource-constrained targets. They were checked against the Core
+Guidelines for conflicts, but not exhaustively, rule by rule. These
+deviations are deliberate:
 
 | Core Guidelines | Here | Why |
 | --- | --- | --- |

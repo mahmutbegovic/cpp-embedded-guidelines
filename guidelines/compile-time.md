@@ -35,13 +35,16 @@ struct mac_address
         }
         for(std::size_t i = 0; i < bytes.size(); ++i)
         {
-            const auto byte_str = str.substr(i * 3, 2);
-            const auto result = std::from_chars(
-                byte_str.data(), byte_str.data() + byte_str.size(), bytes[i],
-                16);
-            if(result.ec != std::errc())
+            if(i > 0 && str[i * 3 - 1] != ':')
             {
                 return;
+            }
+            const char *first = str.data() + i * 3;
+            const char *last = first + 2;
+            const auto result = std::from_chars(first, last, bytes[i], 16);
+            if(result.ec != std::errc() || result.ptr != last)
+            {
+                return; // also rejects a partial octet such as "0G"
             }
         }
         is_valid = true;
@@ -52,7 +55,9 @@ constexpr mac_address c_addr("00:11:22:33:44:55");
 static_assert(c_addr.is_valid);
 ```
 
-A malformed address is a build error, and only the six bytes reach the image.
+A malformed address is a build error: wrong length, a separator other than
+`:` (`00-11-22-33-44-55`), or an octet that isn't two hex digits
+(`0G:11:22:33:44:55`, where `from_chars` stops after the `0`).
 
 ### CT-03 Generate lookup tables at compile time
 

@@ -76,8 +76,12 @@ class file
 [[nodiscard]] std::expected<std::size_t, error>
 read(std::span<std::byte> buffer)
 {
-    const auto n = lfs_file_read(&fs_, &file_, buffer.data(),
-                                 static_cast<lfs_size_t>(buffer.size()));
+    // The count comes back as an lfs_ssize_t: read at most what it can hold.
+    // A short read is part of read()'s contract.
+    const std::size_t size = std::min<std::size_t>(
+        buffer.size(), std::numeric_limits<lfs_ssize_t>::max());
+    const lfs_ssize_t n = lfs_file_read(&fs_, &file_, buffer.data(),
+                                        static_cast<lfs_size_t>(size));
     if(n < 0)
     {
         return std::unexpected(error::read_failed);
@@ -88,21 +92,45 @@ read(std::span<std::byte> buffer)
 
 The pointer and the length can't get out of sync at the call site
 ([MEM-06](memory.md#mem-06-pass-buffers-as-stdspan-not-as-a-pointer-and-a-length)).
+The span's `std::size_t` length is often wider than the C API's size type:
+limit or check it before the conversion
+([TYP-05](types.md#typ-05-no-implicit-narrowing-check-the-range-before-a-static_cast-and-pin-size-assumptions-with-static_assert)),
+and return an error where the API's contract doesn't allow a partial
+operation.
 
 ### CI-04 Use `const_cast` only at the C call, with a comment
 
 ```cpp
-void write(std::span<const char> data) override
+std::expected<void, uart_error> write(std::span<const char> data) override
 {
+    if(data.empty())
+    {
+        return {}; // the vendor API requires a nonzero size
+    }
+    if(!std::in_range<std::uint16_t>(data.size()))
+    {
+        return std::unexpected(uart_error::too_long);
+    }
     // The vendor API takes a non-const pointer but doesn't modify the buffer.
     auto *ptr =
         reinterpret_cast<std::uint8_t *>(const_cast<char *>(data.data()));
-    VENDOR_UART_Transmit(&handle_, ptr,
-                         static_cast<std::uint16_t>(data.size()));
+    switch(VENDOR_UART_Transmit(&handle_, ptr,
+                                static_cast<std::uint16_t>(data.size())))
+    {
+    case VENDOR_OK:
+        return {};
+    case VENDOR_BUSY:
+        return std::unexpected(uart_error::busy);
+    default:
+        return std::unexpected(uart_error::hardware);
+    }
 }
 ```
 
-The wrapper's own interface stays const-correct.
+The wrapper's own interface stays const-correct. Cast away `const` only for a
+function documented not to modify the buffer. The wrapper also checks the
+length against the API's size type and translates every status
+([ERR-07](errors.md#err-07-never-discard-status-codes-from-underlying-c-apis)).
 
 ### CI-05 Declare C-callable symbols `extern "C"`
 

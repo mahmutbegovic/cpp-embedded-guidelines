@@ -72,6 +72,15 @@ unused replacements are discarded and the image links. A single
 `std::vector::push_back` makes the link fail with
 `undefined reference to heap_allocation_is_forbidden()`.
 
+This catches C++ allocations through these operators that survive linking. It
+doesn't prove the image is heap-free. `malloc`, `calloc`, `realloc` and the
+C library's own internal allocation (stdio buffers, `atexit` registration,
+reentrant `_malloc_r` variants in newlib) don't go through `operator new`;
+neither do other allocators (an RTOS heap, a vendor pool). Some toolchains
+can redirect those at link time (for example GNU ld's `--wrap`), but that is
+toolchain-specific and misses calls inside a library's own objects. Check
+the map file for allocator symbols as well.
+
 Declaring the overloads `= delete` instead gives a compile error at the call
 site with GCC, but it is not valid C++: a deleted definition must be the first
 declaration, and `<new>` already declares these functions. Clang rejects it.
@@ -87,8 +96,17 @@ std::pmr::vector<std::uint8_t> bytes{&resource};
 
 Pass `std::pmr::null_memory_resource()` as the upstream resource. The default
 upstream is the heap, so an exhausted buffer would silently fall back to
-`new`. With the null upstream, exhaustion fails instead (with
-`-fno-exceptions`, it calls `abort()`).
+`new`. With the null upstream, exhaustion fails instead; with exceptions
+disabled, that ends the program (ERR-01).
+
+The null upstream stops this resource from allocating. It doesn't stop the
+standard library from linking an allocator: an implementation may define
+`new_delete_resource()` and the default resource in the same object file as
+the PMR base classes, which then pulls in `operator new` with any use of
+`std::pmr` (observed with GCC 13.2 for `arm-none-eabi` and newlib-nano). Whether PMR is compatible with a strict no-heap build (MEM-03)
+depends on the library; check the map file, and use fixed-capacity containers
+([MEM-02](#mem-02-use-fixed-capacity-containers-with-capacity-as-a-template-parameter-or-constexpr))
+where it isn't.
 
 A monotonic resource never frees memory before it is destroyed. Size the
 buffer for the container's peak, including growth, or call `reserve()` once.
@@ -134,6 +152,12 @@ A span keeps the pointer and the length together, works with `std::array`,
 `etl::vector` and C arrays, and lets a fixed size be part of the type
 (`std::span<const std::uint8_t, 6>`).
 
+It doesn't make access safe. A span built from a pointer and a count trusts
+both, its `operator[]` is unchecked in C++23, and it doesn't own the data or
+keep it alive ([MEM-09](#mem-09-dont-let-a-non-owning-view-pointer-or-reference-outlive-the-object-it-refers-to)).
+Build spans from containers where you can, and check indices that come from
+input.
+
 ### MEM-07 No `std::function`; use a function pointer, a template parameter or `etl::delegate`
 
 `std::function` may allocate when the callable doesn't fit its internal buffer,
@@ -168,3 +192,30 @@ task t(blink_task);
 auto d = etl::delegate<void()>::create<blink>();
 auto m = etl::delegate<void()>::create<led, &led::toggle>(status_led);
 ```
+
+### MEM-09 Don't let a non-owning view, pointer or reference outlive the object it refers to
+
+**Don't**
+
+```cpp
+std::span<const std::uint8_t> read_frame()
+{
+    std::array<std::uint8_t, 16> frame = receive();
+    return frame; // refers to a local that is destroyed on return
+}
+```
+
+**Do**
+
+```cpp
+std::array<std::uint8_t, 16> read_frame();       // return an owning value
+void parse(std::span<const std::uint8_t> frame); // view used during the call
+```
+
+Static allocation decides where an object lives, not whether a span,
+`string_view`, pointer or reference to it is still valid. A view stored in a
+member, or captured by a callback or a peripheral (a DMA buffer), must refer
+to something that outlives it. For delegates, see
+[MEM-08](#mem-08-bind-non-owning-callables-etldelegate-only-to-objects-that-outlive-them);
+for injected dependencies,
+[CLS-03](classes.md#cls-03-inject-dependencies-by-reference-through-the-constructor).

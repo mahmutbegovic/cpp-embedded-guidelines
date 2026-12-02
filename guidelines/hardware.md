@@ -93,7 +93,7 @@ concept FieldOf = std::same_as<typename Field::reg, Reg> &&
                   std::same_as<std::underlying_type_t<typename Field::value>,
                                typename Reg::value_type>;
 
-// inside reg:
+// inside reg, for registers whose bits are all ordinary read/write:
 template <typename Field>
     requires FieldOf<Field, reg>
 static void set(typename Field::value val)
@@ -110,10 +110,20 @@ timer_ctrl::set<timer_enable>(timer_enable::value::enable);
 Keep the raw `write()` private. All writes then go through a field that
 belongs to the register, with a value of the field's type.
 
+A read-modify-write writes back every other bit as it was read. That is
+correct only where every bit of the register is ordinary read/write. If the
+register also holds clear-on-write flags (HW-04), reserved bits that must be
+written with a specific value, bits that hardware changes, or bits whose
+read has side effects, compute the write value from the reference manual
+instead: flags with their no-effect value, reserved bits as documented.
+A read-modify-write is also not atomic: if an interrupt handler can write the
+same register, do it in a critical section
+([CON-03](concurrency.md#con-03-implement-critical-sections-as-raii-guards-that-save-and-restore-the-interrupt-state)).
+
 ### HW-04 Clear write-0/write-1-to-clear flags by writing the mask, never read-modify-write
 
 ```cpp
-// inside reg, for status registers whose flags clear on writing 0:
+// inside reg, for a status register whose bits are all write-0-to-clear:
 template <typename Field>
     requires FieldOf<Field, reg>
 static void clear()
@@ -124,11 +134,21 @@ static void clear()
 timer_status::clear<timer_update_flag>();
 ```
 
-For write-0-to-clear flags, writing 1 has no effect. A read-modify-write
-through `set()` writes back 0 for every flag that was clear when the register
-was read, so a flag raised between the read and the write is lost. Writing
-the inverted mask clears only the intended flag. For write-1-to-clear flags,
-write the mask itself.
+Write-0-to-clear (W0C) flags clear when written with 0; writing 1 has no
+effect. A read-modify-write through `set()` writes back 0 for every flag that
+was clear when the register was read, so a flag raised between the read and
+the write is lost. Writing the inverted mask clears only the intended flag.
+
+Write-1-to-clear (W1C) flags are the reverse: write the mask itself, with 0
+in every other flag. A read-modify-write writes back 1 for every flag that
+was set, and clears them all.
+
+Both forms assume every other bit in the register is a flag of the same
+kind. Where a register mixes flags with ordinary fields or reserved bits,
+build the value from the reference manual: the clearing value for the target
+flag, the no-effect value for the other flags, reserved bits as documented,
+and ordinary fields as they must be (which may need a read, and only where
+reading has no side effects).
 
 ### HW-05 Put per-instance facts in a traits type, and write the driver once as a template over it
 
@@ -160,10 +180,18 @@ computed and range-checked at compile time.
 ```cpp
 namespace hal
 {
+enum class uart_error
+{
+    busy,
+    too_long,
+    hardware
+};
+
 class uart
 {
   public:
-    virtual void write(std::span<const char> data) = 0;
+    virtual std::expected<void, uart_error>
+    write(std::span<const char> data) = 0;
 
   protected:
     ~uart() = default;

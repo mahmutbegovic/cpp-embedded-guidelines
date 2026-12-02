@@ -15,7 +15,7 @@ global variables and singletons (I.2, I.3). Keep it narrow:
 - Internal linkage: an unnamed namespace in the file that defines the
   handler, or a private static member of the class that owns it.
 - `constinit`, so it is initialized before any code runs
-  ([CON-06](#con-06-no-function-local-statics-in-code-reachable-from-interrupt-context)).
+  ([CON-06](#con-06-no-dynamically-initialized-function-local-statics-in-code-reachable-from-interrupt-context)).
 - Accessed only as the rules below allow.
 
 ### CON-01 Keep interrupt handlers short: set a flag or enqueue, then return
@@ -46,20 +46,36 @@ critical section for long. The work runs in the main loop or a scheduled task
 ### CON-02 Share data through a lock-free `std::atomic` or inside a critical section; `volatile` is for memory-mapped I/O only
 
 ```cpp
-static_assert(std::atomic<bool>::is_always_lock_free);
-std::atomic<bool> sample_ready{false};
+sample latest_sample{}; // shared with the handler
+bool sample_ready = false;
 
 extern "C" void ADC_IRQHandler()
 {
     latest_sample = adc0::data::read();
-    sample_ready.store(true, std::memory_order_release);
+    sample_ready = true;
 }
 
-if(sample_ready.exchange(false, std::memory_order_acquire))
+std::optional<sample> next;
 {
-    process(latest_sample);
+    const critical_section cs; // the handler can't run in here
+    if(sample_ready)
+    {
+        next = latest_sample;
+        sample_ready = false;
+    }
+}
+if(next)
+{
+    process(*next); // a local copy, with interrupts enabled
 }
 ```
+
+An atomic `sample_ready` flag alone doesn't protect `latest_sample`. After the
+main loop takes the flag, the handler can run again and overwrite the sample
+while it is being read. Copy the sample and clear the flag together, with
+the handler masked, then work on the copy. (On a single core the handler
+runs to completion, so it needs no guard of its own.) A later update overwrites an unread one; use a queue if
+every sample must be processed.
 
 `volatile` forces each access to happen but gives no atomicity and no
 ordering with other memory accesses, so it doesn't make shared data safe.
@@ -145,13 +161,15 @@ if(next)
 Interrupt latency grows with the longest critical section. Copy the data out,
 release the guard, then process it.
 
-### CON-06 No function-local statics in code reachable from interrupt context
+### CON-06 No dynamically initialized function-local statics in code reachable from interrupt context
 
 With thread-safe statics disabled
 ([BLD-02](build.md#bld-02-disable-exceptions-rtti-and-thread-safe-statics)),
 the first-call initialization of a function-local static has no guard. If an
 interrupt calls the function while the main loop is initializing it, the
-object is initialized twice. Use namespace-scope objects with `constinit`, or
+object is initialized twice. A static that is constant-initialized has no
+first-call initialization and is not affected; `constinit` makes the compiler
+check that. Otherwise use namespace-scope objects with `constinit`, or
 initialize before enabling interrupts.
 
 ```cpp
@@ -164,8 +182,11 @@ Compile with `-fstack-usage` for per-function frame sizes, and
 `-Wstack-usage=<bytes>` to warn about frames above a limit. Analyze the build
 you ship: LTO and inlining change frame sizes
 ([BLD-05](build.md#bld-05-enable-lto-in-release-builds-measure-the-saving-and-test-the-lto-image-as-shipped)).
-The worst case is the deepest main-loop path plus the deepest nesting of
-interrupt handlers.
+The per-function reports are inputs to a worst-case analysis, not a bound by
+themselves. The worst case is the deepest main-loop call chain (including
+calls through function pointers and virtual functions) plus the deepest
+nesting of interrupt handlers, plus the exception frames the core pushes on
+each interrupt entry.
 
 Recursion makes the worst case unbounded. Don't use it in interrupt context,
 and elsewhere only with a proven depth limit.

@@ -75,8 +75,8 @@ Only the taken branch is instantiated, with no overload sets or runtime checks.
 
 ```cpp
 template <typename T>
-concept Uart = requires(T u, std::span<const char> data) {
-    { u.write(data) } -> std::same_as<void>;
+concept Uart = requires(T &u, std::span<const char> data) {
+    { u.write(data) } -> std::same_as<std::expected<void, uart_error>>;
 };
 
 template <Uart UartImpl> class modem
@@ -85,9 +85,11 @@ template <Uart UartImpl> class modem
     explicit modem(UartImpl &u) : uart_(&u)
     {
     }
-    void init()
+    std::expected<void, uart_error> init()
     {
-        uart_->write("AT\r\n");
+        // string_view leaves out the literal's terminating null: 4 bytes.
+        constexpr std::string_view c_at = "AT\r\n";
+        return uart_->write(c_at);
     }
 
   private:
